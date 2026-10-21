@@ -439,6 +439,35 @@ static void publishDiscoveryForDisplayActive(PubSubClient &mqtt, const AppConfig
   }
 }
 
+static void publishDiscoveryForWasherFinished(PubSubClient &mqtt, const AppConfig &cfg) {
+  bool hours = false, minutes = false;
+  for (const auto &roi : cfg.rois) {
+    if (roi.type != "sevenseg" || roi.digits != 2) continue;
+    hours |= roi.id == "hours";
+    minutes |= roi.id == "minutes";
+  }
+  if (!cfg.registration.enabled || !hours || !minutes) return;
+  JsonDocument doc;
+  const String objectId = sanitizeId(devicePersistentUid() + "_cycle_finished");
+  doc["name"] = "Cycle Finished";
+  doc["object_id"] = objectId;
+  doc["unique_id"] = devicePersistentUid() + "_cycle_finished";
+  doc["state_topic"] = cfg.mqtt.topic;
+  doc["value_template"] = "{{ 'None' if value_json.get('cycle_finished') is none else 'ON' if value_json['cycle_finished'] else 'OFF' }}";
+  doc["availability_topic"] = mqttAvailabilityTopic(cfg);
+  doc["payload_available"] = "online";
+  doc["payload_not_available"] = "offline";
+  doc["payload_on"] = "ON";
+  doc["payload_off"] = "OFF";
+  doc["icon"] = "mdi:washing-machine";
+  JsonObject device = doc["device"].to<JsonObject>();
+  device["identifiers"].to<JsonArray>().add(devicePersistentUid());
+  device["name"] = cfg.device.name;
+  String payload;
+  serializeJson(doc, payload);
+  publishOnce(mqtt, cfg.ha.discovery_prefix + "/binary_sensor/" + objectId + "/config", payload);
+}
+
 void mqttPublishHomeAssistantDiscovery(PubSubClient &mqtt, const AppConfig &cfg) {
   if (!cfg.mqtt.enabled) {
     LOGD("HA discovery skipped: MQTT disabled\n");
@@ -460,6 +489,7 @@ void mqttPublishHomeAssistantDiscovery(PubSubClient &mqtt, const AppConfig &cfg)
 
   if (configHasNumericRoi(cfg)) {
     publishDiscoveryForDisplayActive(mqtt, cfg);
+    publishDiscoveryForWasherFinished(mqtt, cfg);
     delay(50);
   }
 

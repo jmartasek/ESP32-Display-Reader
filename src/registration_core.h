@@ -18,6 +18,8 @@ struct Digit {
   Box samples[7];
   bool italic = false;
   bool allow_blank = false;
+  // Exact segment templates (for example E/n/d), never approximate digits.
+  int expected_bits = -1;
 };
 struct Frame {
   const uint8_t *pixels;
@@ -54,7 +56,7 @@ inline bool sameReading(const Result &a, const Result &b) { return a.values == b
 
 inline Result search(Frame frame, const std::vector<Digit> &digits,
                      int radius_x, int radius_y, int minimum_contrast = 45,
-                     int minimum_separation = 5) {
+                     int minimum_separation = 5, int foreground_percentile = 95) {
   Result best;
   if (!frame.pixels || digits.empty() || digits.size() > 12) return best;
   int total_area = 0;
@@ -89,7 +91,7 @@ inline Result search(Frame frame, const std::vector<Digit> &digits,
         if (!background_set && cumulative * 100 >= count * 35) {
           background = i; background_set = true;
         }
-        if (cumulative * 100 >= count * 95) { foreground = i; break; }
+        if (cumulative * 100 >= count * foreground_percentile) { foreground = i; break; }
       }
       if (foreground - background < minimum_contrast) continue;
       const int threshold = background + (foreground - background) * 3 / 5;
@@ -120,7 +122,8 @@ inline Result search(Frame frame, const std::vector<Digit> &digits,
         }
         if (!sample_geometry) { valid = false; break; }
         if (bits) any_lit = true;
-        int value = decode(bits, d.italic);
+        int value = d.expected_bits >= 0
+            ? (bits == d.expected_bits ? bits : -1) : decode(bits, d.italic);
         // An ON decision must have headroom; a reflected edge just above the
         // threshold must not turn 9 into 8 while searching neighbouring pixels.
         for (int i = 0; i < 7; ++i)

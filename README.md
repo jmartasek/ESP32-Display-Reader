@@ -133,3 +133,7 @@ MIT License
 [⬆️ Nach oben](#esp32-display-reader)
 
 > 📷 Alle Screenshots entstanden im Zusammenspiel mit einer **Buderus WPT260.4 AS** (Logatherm Warmwasser-Wärmepumpe).
+
+## Washer final-minute and completion state
+
+See [the recognition and MQTT completion contract](docs/washer-finished.md).

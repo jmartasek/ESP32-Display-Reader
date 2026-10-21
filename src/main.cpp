@@ -1,3 +1,5 @@
+#include <Preferences.h>
+#include "washer_cycle.h"
 #include <Arduino.h>
 #include <WebServer.h>
 #include <PubSubClient.h>
@@ -32,6 +34,8 @@ String evaluateDiehlState(AppConfig &cfg);
 static String evaluateMedian3State(AppConfig &cfg);
 
 String lastPayload = "{}";
+static Preferences washer_preferences;
+static washer::Cycle washer_cycle;
 String lastGoodPayload = "{}";
 
 unsigned long lastEvalMs = 0;
@@ -225,6 +229,19 @@ static String evaluateMedian3State(AppConfig &cfg) {
     } else out["display_active"] = majority3Bool(active1, active2, active3);
   }
 
+  if (d1.containsKey("end_detected") || d2.containsKey("end_detected") ||
+      d3.containsKey("end_detected")) {
+    const int end_vote = registration::vote3(
+        ok1 && d1["end_detected"].is<bool>() ? int(d1["end_detected"].as<bool>()) : -1,
+        ok2 && d2["end_detected"].is<bool>() ? int(d2["end_detected"].as<bool>()) : -1,
+        ok3 && d3["end_detected"].is<bool>() ? int(d3["end_detected"].as<bool>()) : -1);
+    if (end_vote < 0) out["end_detected"] = nullptr;
+    else out["end_detected"] = bool(end_vote);
+    if (end_vote == 1) {
+      out["alignment_state"] = "end";
+      out["display_active"] = true;
+    }
+  }
   String payload;
   serializeJson(out, payload);
   return payload;
@@ -265,7 +282,22 @@ static String buildBlankDisplayPayload(const String &newPayload) {
   return out;
 }
 
-static void acceptEvaluationPayload(const String &newPayload) {
+static void acceptEvaluationPayload(const String &rawPayload) {
+  String newPayload = rawPayload;
+  JsonDocument state;
+  if (!deserializeJson(state, rawPayload) && state.containsKey("end_detected")) {
+    const bool end = state["end_detected"].is<bool>() && state["end_detected"].as<bool>();
+    const bool numeric = (state["valid"] | false) && state["hours"].is<int>() && state["minutes"].is<int>();
+    const int hours = state["hours"] | -1;
+    const int minutes = state["minutes"] | -1;
+    const int total = hours * 60 + minutes;
+    const bool valid_duration = numeric && hours >= 0 && hours <= 99 && minutes >= 0 && minutes < 60;
+    if (washer_cycle.update(end, valid_duration, total))
+      washer_preferences.putBool("finished", washer_cycle.finished());
+    state["cycle_finished"] = washer_cycle.finished();
+    newPayload = "";
+    serializeJson(state, newPayload);
+  }
   if (payloadIsValidState(newPayload)) {
     lastPayload = newPayload;
     lastGoodPayload = newPayload;
@@ -342,6 +374,8 @@ static bool isPreCaptureEnabled(const AppConfig &cfg) {
 }
 
 void setup() {
+  washer_preferences.begin("washer-cycle", false);
+  washer_cycle = washer::Cycle(washer_preferences.getBool("finished", false));
   Serial.begin(115200);
   delay(1000);
 

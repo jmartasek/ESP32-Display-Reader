@@ -1,6 +1,6 @@
 {
   "name": "ESP32 Display Reader",
-  "version": "1.0.026",
+  "version": "1.0.028",
   "builds": [
     {
       "chipFamily": "ESP32",

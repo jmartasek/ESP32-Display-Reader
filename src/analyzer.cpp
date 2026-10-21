@@ -1,3 +1,4 @@
+#include "washer_recognition.h"
 #include "analyzer.h"
 #include <ArduinoJson.h>
 #include <math.h>
@@ -629,6 +630,7 @@ static bool evaluateSevenSegNoDebug(camera_fb_t *fb, const Roi &roi, const SegSa
 
 static bool evaluateRegistered(camera_fb_t *fb, AppConfig &cfg, JsonObject result, JsonObject debug) {
   std::vector<registration::Digit> digits;
+  int washer_hours = -1, washer_minutes = -1;
   bool supported = fb && fb->format == PIXFORMAT_GRAYSCALE;
   for (const auto &roi : cfg.rois) {
     if (roi.type != "sevenseg") continue;
@@ -638,6 +640,8 @@ static bool evaluateRegistered(camera_fb_t *fb, AppConfig &cfg, JsonObject resul
       supported = false; break;
     }
     const SegSample *samples = findProfile(cfg.seg_profiles, roi.seg_profile);
+    if (n == 2 && roi.id == "hours") washer_hours = int(digits.size());
+    if (n == 2 && roi.id == "minutes") washer_minutes = int(digits.size());
     for (int i = 0; i < n; ++i) {
       registration::Digit digit;
       Rect base{digitXPos(roi, width, i), roi.y, width, roi.h};
@@ -661,10 +665,44 @@ static bool evaluateRegistered(camera_fb_t *fb, AppConfig &cfg, JsonObject resul
         cfg.registration.radius_x, cfg.registration.radius_y,
         cfg.registration.minimum_contrast, cfg.registration.minimum_separation);
   } else supported = false;
+  const bool washer_supported = supported && digits.size() == 4 &&
+      washer_hours >= 0 && washer_minutes >= 0;
+  bool washer_end = false;
+  if (washer_supported) {
+    static washer::Reader reader;
+    const int order[] = {washer_hours, washer_hours + 1, washer_minutes, washer_minutes + 1};
+    std::vector<registration::Digit> canonical;
+    registration::Result normal = alignment;
+    normal.values.clear(); normal.bits.clear(); normal.thresholds.clear();
+    for (int index : order) {
+      canonical.push_back(digits[index]);
+      if (alignment.found) {
+        normal.values.push_back(alignment.values[index]);
+        normal.bits.push_back(alignment.bits[index]);
+        normal.thresholds.push_back(alignment.thresholds[index]);
+      }
+    }
+    auto reading = reader.read({fb->buf, (int)fb->width, (int)fb->height}, canonical,
+        normal, millis(), cfg.registration.radius_x, cfg.registration.radius_y,
+        cfg.registration.minimum_contrast, cfg.registration.minimum_separation);
+    if (reading.kind != washer::Kind::None) {
+      alignment = reading.alignment;
+      auto original = alignment;
+      for (int i = 0; i < 4; ++i) {
+        alignment.values[order[i]] = original.values[i];
+        alignment.bits[order[i]] = original.bits[i];
+        alignment.thresholds[order[i]] = original.thresholds[i];
+      }
+      washer_end = reading.kind == washer::Kind::End;
+    }
+    if (washer_end || alignment.found || (alignment.activity_known && !alignment.active))
+      result["end_detected"] = washer_end;
+    else result["end_detected"] = nullptr;
+  }
   result["valid"] = alignment.found;
   if (supported && alignment.activity_known) result["display_active"] = alignment.active;
   else result["display_active"] = nullptr;
-  const char *status = !supported ? "unsupported_geometry" : alignment.found ? "aligned" : alignment.active || !alignment.activity_known ? "unreadable" : "inactive";
+  const char *status = washer_end ? "end" : !supported ? "unsupported_geometry" : alignment.found ? "aligned" : alignment.active || !alignment.activity_known ? "unreadable" : "inactive";
   result["alignment_state"] = status;
   if (!debug.isNull()) {
     JsonObject info = debug["registration"].to<JsonObject>();
@@ -675,6 +713,13 @@ static bool evaluateRegistered(camera_fb_t *fb, AppConfig &cfg, JsonObject resul
     info["elapsed_ms"] = millis() - started;
     JsonArray thresholds = info["digit_thresholds"].to<JsonArray>();
     for (int t : alignment.thresholds) thresholds.add(t);
+  }
+  if (washer_end) {
+    // End is a complete, recognised display state, but never a numeric zero.
+    result["valid"] = false;
+    result["display_active"] = true;
+    for (const auto &roi : cfg.rois) result[roi.id] = nullptr;
+    return supported;
   }
   size_t cursor = 0;
   if (!debug.isNull()) debug["sevenseg"].to<JsonArray>();
