@@ -3,9 +3,10 @@
 #include <iostream>
 #include <string>
 
-// Binary PGM on stdin; calibration in a small text file. No alternative decoder.
+// Binary PGM on stdin; calibration in a small text file. An optional fifth
+// argument enables the same movement recovery used by washer firmware.
 int main(int argc, char **argv) {
-  if (argc != 4) return 2;
+  if (argc != 4 && argc != 5) return 2;
   std::ifstream spec(argv[1]);
   int n; spec >> n;
   std::vector<registration::Digit> digits(n);
@@ -19,7 +20,10 @@ int main(int argc, char **argv) {
   std::vector<uint8_t> pixels(w*h);
   std::cin.read(reinterpret_cast<char *>(pixels.data()), pixels.size());
   if (!std::cin) return 2;
-  auto r = registration::search({pixels.data(),w,h}, digits, std::stoi(argv[2]), std::stoi(argv[3]));
+  registration::Tracker tracker;
+  auto r = argc == 5
+      ? tracker.read({pixels.data(),w,h}, digits, std::stoi(argv[2]), std::stoi(argv[3]))
+      : registration::search({pixels.data(),w,h}, digits, std::stoi(argv[2]), std::stoi(argv[3]));
   std::cout << "{\"found\":" << r.found << ",\"active\":" << r.active
             << ",\"dx\":" << r.dx << ",\"dy\":" << r.dy
             << ",\"score\":" << r.score << ",\"separation\":" << r.separation

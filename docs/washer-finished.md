@@ -36,3 +36,22 @@ claim physical dark-room validation until a real finish image is collected.
 The integration and Waveshare timeout/dismissal package are documented in
 `../new_home/homeassistant/washer-finished.md`. Build success and offline replay
 do not establish physical deployment or a complete live cycle.
+
+## Movement recovery
+
+The washer's normal numeric alignment now follows the last successful position.
+When its configured local search fails, it reacquires within ±96 horizontal and
+±48 vertical pixels of the configured geometry. A segment-pattern prefilter
+skips impossible positions before running the same exact decoder and confidence
+checks. This handles translation without rewriting saved ROI coordinates.
+Non-washer configurations retain the original search.
+
+End follows the learned position and can also reacquire in that wider region.
+Single-digit final minutes still require the existing recent numeric anchor;
+this change does not allow a lone digit to establish alignment. Rotation and
+scale changes remain outside this implementation's scope.
+
+`tests/tracking_test.cpp` exercises acquisition beyond the original radius,
+tracking, abrupt movement, cold End acquisition and blank rejection. The sibling
+new_home corpus runner supports `--translate-x` and `--translate-y` to replay
+real countdown/End/blank images with simulated camera translation.

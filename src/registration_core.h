@@ -54,9 +54,36 @@ inline int decode(int bits, bool italic) {
 }
 inline bool sameReading(const Result &a, const Result &b) { return a.values == b.values; }
 
-inline Result search(Frame frame, const std::vector<Digit> &digits,
-                     int radius_x, int radius_y, int minimum_contrast = 45,
-                     int minimum_separation = 5, int foreground_percentile = 95) {
+// Cheap recovery gate: an exact digit must be attainable at some threshold.
+// This rejects empty/unrelated positions before histogram and pixel scoring,
+// without choosing a different threshold or relaxing the actual decoder.
+inline bool possibleDigit(Frame frame, const Digit &d, int dx, int dy, int contrast) {
+  if (d.allow_blank || d.expected_bits == 0) return true;
+  int means[7];
+  for (int i = 0; i < 7; ++i) {
+    const Box b = shifted(d.samples[i], dx, dy);
+    if (!frame.inside(b)) return false;
+    means[i] = frame.mean(b);
+  }
+  static const int patterns[] = {63,6,91,79,102,109,125,7,127,111,39};
+  for (int k = 0; k < (d.expected_bits >= 0 ? 1 : d.italic ? 11 : 10); ++k) {
+    const int bits = d.expected_bits >= 0 ? d.expected_bits : patterns[k];
+    int lowest_on = 256, highest_off = -1;
+    for (int i = 0; i < 7; ++i) {
+      if (bits & (1 << i)) lowest_on = std::min(lowest_on, means[i]);
+      else highest_off = std::max(highest_off, means[i]);
+    }
+    // Foreground >= contrast and local background >= 0 bound the actual
+    // decoder's threshold from below, even before building its histogram.
+    if (lowest_on > std::max(highest_off, contrast * 3 / 5)) return true;
+  }
+  return false;
+}
+
+inline Result searchWindow(Frame frame, const std::vector<Digit> &digits,
+                     int min_dx, int max_dx, int min_dy, int max_dy,
+                     int minimum_contrast = 45, int minimum_separation = 5,
+                     int foreground_percentile = 95, bool recovery_gate = false) {
   Result best;
   if (!frame.pixels || digits.empty() || digits.size() > 12) return best;
   int total_area = 0;
@@ -66,13 +93,17 @@ inline Result search(Frame frame, const std::vector<Digit> &digits,
     total_area += d.bounds.w * d.bounds.h;
   }
   if (total_area > 8192) return best;
-  radius_x = std::max(0, std::min(radius_x, 32));
-  radius_y = std::max(0, std::min(radius_y, 20));
   Result runner;
   bool active_evidence = false;
   bool possible_evidence = false;
-  for (int dy = -radius_y; dy <= radius_y; ++dy) {
-    for (int dx = -radius_x; dx <= radius_x; ++dx) {
+  for (int dy = min_dy; dy <= max_dy; ++dy) {
+    for (int dx = min_dx; dx <= max_dx; ++dx) {
+      if (recovery_gate) {
+        bool possible = true;
+        for (const auto &d : digits)
+          if (!possibleDigit(frame, d, dx, dy, minimum_contrast)) { possible = false; break; }
+        if (!possible) continue;
+      }
       bool inside = true;
       int hist[256] = {}, count = 0;
       for (const auto &d : digits) {
@@ -189,4 +220,46 @@ inline Result search(Frame frame, const std::vector<Digit> &digits,
   if (best.score < 8 || best.separation < minimum_separation) best.found = false;
   return best;
 }
+
+inline Result search(Frame frame, const std::vector<Digit> &digits,
+                     int radius_x, int radius_y, int minimum_contrast = 45,
+                     int minimum_separation = 5, int foreground_percentile = 95) {
+  radius_x = std::max(0, std::min(radius_x, 32));
+  radius_y = std::max(0, std::min(radius_y, 20));
+  return searchWindow(frame, digits, -radius_x, radius_x, -radius_y, radius_y,
+                      minimum_contrast, minimum_separation, foreground_percentile);
+}
+
+// Follow successful alignment between frames. On loss/reboot, reacquire within
+// a larger neighbourhood of the configured display, using the same exact
+// segment rules and competing-reading confidence check as the local search.
+class Tracker {
+ public:
+  Result read(Frame frame, const std::vector<Digit> &digits, int radius_x,
+              int radius_y, int contrast = 45, int separation = 5) {
+    uint32_t signature = uint32_t(frame.width * 31 + frame.height);
+    for (const auto &d : digits) {
+      signature = signature * 31 + uint32_t(d.bounds.x * 17 + d.bounds.y * 13 +
+          d.bounds.w * 7 + d.bounds.h + int(d.italic) + 2 * int(d.allow_blank));
+      for (const auto &b : d.samples)
+        signature = signature * 31 + uint32_t(b.x * 17 + b.y * 13 + b.w * 7 + b.h);
+    }
+    if (signature != signature_) { dx_ = dy_ = 0; signature_ = signature; }
+    radius_x = std::max(0, std::min(radius_x, 32));
+    radius_y = std::max(0, std::min(radius_y, 20));
+    Result local = searchWindow(frame, digits, std::max(-96, dx_ - radius_x),
+        std::min(96, dx_ + radius_x), std::max(-48, dy_ - radius_y),
+        std::min(48, dy_ + radius_y), contrast, separation);
+    if (local.found) { dx_ = local.dx; dy_ = local.dy; return local; }
+    Result wide = searchWindow(frame, digits, -96, 96, -48, 48,
+                               contrast, separation, 95, true);
+    if (wide.found) { dx_ = wide.dx; dy_ = wide.dy; return wide; }
+    // A failed broad search must not replace local display-activity evidence
+    // with unrelated lights elsewhere in the recovery region.
+    return local;
+  }
+ private:
+  int dx_ = 0, dy_ = 0;
+  uint32_t signature_ = 0;
+};
 } // namespace registration

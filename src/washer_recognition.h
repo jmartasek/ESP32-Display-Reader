@@ -20,6 +20,8 @@ class Reader {
                int radius_x, int radius_y, int contrast = 45, int separation = 5) {
     Reading out;
     if (digits.size() != 4) return out;
+    radius_x = std::max(0, std::min(radius_x, 32));
+    radius_y = std::max(0, std::min(radius_y, 20));
     uint32_t signature = uint32_t(frame.width * 31 + frame.height);
     for (const auto &digit : digits) {
       for (const auto &box : digit.samples)
@@ -33,8 +35,16 @@ class Reader {
       end_digits[i].allow_blank = false;
     }
     registration::Result end;
-    if (!normal.found) end = registration::search(frame, end_digits, radius_x, radius_y,
-                                    contrast, separation, 98);
+    if (!normal.found) {
+      const int x = anchored_ ? dx_ : 0, y = anchored_ ? dy_ : 0;
+      end = registration::searchWindow(frame, end_digits,
+          std::max(-96, x - radius_x), std::min(96, x + radius_x),
+          std::max(-48, y - radius_y), std::min(48, y + radius_y),
+          contrast, separation, 98);
+      if (!end.found)
+        end = registration::searchWindow(frame, end_digits, -96, 96, -48, 48,
+                                         contrast, separation, 98, true);
+    }
     if (!normal.found && end.found) {
       out.kind = Kind::End; out.alignment = end;
       return out;

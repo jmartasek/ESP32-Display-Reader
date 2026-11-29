@@ -661,9 +661,16 @@ static bool evaluateRegistered(camera_fb_t *fb, AppConfig &cfg, JsonObject resul
   registration::Result alignment;
   const uint32_t started = millis();
   if (supported && !digits.empty() && digits.size() <= 12) {
-    alignment = registration::search({fb->buf, (int)fb->width, (int)fb->height}, digits,
-        cfg.registration.radius_x, cfg.registration.radius_y,
-        cfg.registration.minimum_contrast, cfg.registration.minimum_separation);
+    static registration::Tracker tracker;
+    const registration::Frame frame{fb->buf, (int)fb->width, (int)fb->height};
+    if (digits.size() == 4 && washer_hours >= 0 && washer_minutes >= 0)
+      alignment = tracker.read(frame, digits, cfg.registration.radius_x,
+          cfg.registration.radius_y, cfg.registration.minimum_contrast,
+          cfg.registration.minimum_separation);
+    else
+      alignment = registration::search(frame, digits, cfg.registration.radius_x,
+          cfg.registration.radius_y, cfg.registration.minimum_contrast,
+          cfg.registration.minimum_separation);
   } else supported = false;
   const bool washer_supported = supported && digits.size() == 4 &&
       washer_hours >= 0 && washer_minutes >= 0;
